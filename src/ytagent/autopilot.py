@@ -178,6 +178,19 @@ def notify(title: str, message: str) -> None:
         log.warning("ntfy failed: %s", exc)
 
 
+def _weekly_entry(v) -> str:
+    """The weekly video in READY.md, with what to look at before approving it."""
+    meta = v.meta or {}
+    link = (f"https://youtu.be/{v.youtube_id} (private)" if v.youtube_id
+            else f"`{Path(meta.get('dir', '')) / 'final.mp4'}`")
+    lines = [f"**#{v.id} {v.title}** ({meta.get('duration', 0) / 60:.1f} min): {link}", ""]
+    lines += [f"- Check: {c}" for c in meta.get("check", [])]
+    if meta.get("expands"):
+        lines.append(f"- After it goes live, open Short #{meta['expands']} in YouTube Studio and set this as its "
+                     "\"Related video\", so viewers can tap through to it.")
+    return "\n".join(lines) + "\n\n"
+
+
 def write_ready_list() -> Path:
     """data/READY.md: Shorts waiting for you to review and upload (manual mode)."""
     from ytagent.db import session_scope
@@ -185,7 +198,12 @@ def write_ready_list() -> Path:
 
     path = get_settings().data_dir / "READY.md"
     with session_scope() as s:
-        videos = s.scalars(select(Video).where(Video.status == "pending_review").order_by(Video.id)).all()
+        waiting = s.scalars(select(Video).where(Video.status == "pending_review").order_by(Video.id)).all()
+        videos = [v for v in waiting if v.format != "long"]
+        weekly = "".join(_weekly_entry(v) for v in waiting if v.format == "long")
+        theme = get_settings().theme_name
+        if theme:  # the current series first, the older backlog below it
+            videos.sort(key=lambda v: (v.meta or {}).get("theme") != theme)
         rows = [f"| {v.id} | {v.title} | {(v.script or {}).get('pillar', '')} | "
                 + (f"https://youtu.be/{v.youtube_id} (private)" if v.youtube_id
                    else f"`{Path((v.meta or {}).get('dir', '')) / 'final.mp4'}`") + " |" for v in videos]
@@ -197,6 +215,7 @@ def write_ready_list() -> Path:
         "In YouTube Studio → Content → Playlists → **Pending review**: watch each Short, then add it to the\n"
         "**Approved** playlist (it gets published at the next slot) or **Rejected**. Shorts without a YouTube\n"
         "link were not uploaded: upload `final.mp4` yourself with the text in `publish.txt`.\n\n"
+        + (f"## Weekly video\n\n{weekly}## Shorts\n\n" if weekly else "") +
         "| id | title | format | video |\n|---|---|---|---|\n" + "\n".join(rows) + "\n\n"
         "## Scheduled\n\n| id | title | goes live | link |\n|---|---|---|---|\n" + "\n".join(upcoming) + "\n",
         encoding="utf-8")
@@ -220,12 +239,37 @@ def job_ideas() -> dict:
     return {"collected": collected.get("items"), "new": collected.get("created"), **scored}
 
 
-def gemini_writer_available() -> bool:
+def gemini_writer_available(full: bool = False) -> bool:
+    """Is a Gemini writer left today? `full`: one of the better models, not a lite one."""
     from ytagent.providers.llm import _exhausted
 
     cfg = get_settings().llm
     chain = [cfg.writer, *cfg.fallbacks.get("writer", [])]
-    return any(m.startswith("gemini/") and m not in _exhausted() for m in chain)
+    return any(m.startswith("gemini/") and m not in _exhausted() and not (full and "lite" in m) for m in chain)
+
+
+def production_limit(made_today: int, waiting: int, cfg) -> str:
+    """Why no Short should be made now, or "" to go ahead."""
+    if cfg.max_drafts_per_day and made_today >= cfg.max_drafts_per_day:
+        return f"daily limit: {made_today} drafts made today"
+    if cfg.max_pending_review and waiting >= cfg.max_pending_review:
+        return f"review limit: {waiting} Shorts waiting for you"
+    return ""
+
+
+def _draft_counts(theme: str) -> tuple[int, int]:
+    """Drafts made today (local time), and Shorts waiting for review; only the active theme's when one is on."""
+    from ytagent.db import session_scope
+    from ytagent.models import Video
+
+    midnight = datetime.now().astimezone().replace(hour=0, minute=0, second=0, microsecond=0)
+    query = select(Video.created_at, Video.status).where(Video.status.not_in(["failed", "rendering"]),
+                                                         Video.format == "short")
+    if theme:
+        query = query.where(Video.meta["theme"].astext == theme)
+    with session_scope() as s:
+        rows = s.execute(query).all()
+    return sum(r.created_at >= midnight for r in rows), sum(r.status == "pending_review" for r in rows)
 
 
 def job_produce() -> dict:
@@ -236,6 +280,10 @@ def job_produce() -> dict:
     from ytagent.pipeline import make_short
 
     settings = get_settings()
+    limit = production_limit(*_draft_counts(settings.theme_name), settings.autopilot)
+    if limit:
+        log.info("no Short made: %s", limit)
+        return {"skipped": limit}
     if settings.autopilot.require_gemini_writer and not gemini_writer_available():
         notify("Buzzbee: production postponed", "Gemini daily quota is used up; the next run will try again.")
         return {"skipped": "gemini quota"}
@@ -258,6 +306,33 @@ def job_produce() -> dict:
                     s.get(Topic, video.topic_id).status = "rejected"
     notify("Buzzbee: production failed", last_error)
     return {"error": last_error}
+
+
+def job_long() -> dict:
+    """The weekly long video: continue an unfinished one, or start one when it is due (checked daily)."""
+    from ytagent import longform
+    from ytagent.media.voice import VoiceUnavailable
+    from ytagent.script_long import NotEnoughResearch
+
+    settings = get_settings()
+    if not settings.long_video.enabled:
+        return {"skipped": "long_video.enabled is false"}
+    if longform.unfinished() is None and (reason := longform.not_due()):
+        return {"skipped": reason}
+    if not gemini_writer_available(full=True):  # a lite model writes stiff scripts: better a day later
+        return {"postponed": "Gemini daily quota is used up; continues tomorrow"}
+    for _ in range(3):  # a topic with too little research is given up at once: take the next one
+        try:
+            result = longform.make_long()
+        except NotEnoughResearch as exc:
+            log.info("%s; trying another topic", exc)
+            continue
+        except VoiceUnavailable:
+            return {"postponed": "voice quota is used up; the finished parts are kept and it continues tomorrow"}
+        if result["status"] == "pending_review":
+            notify("Buzzbee: weekly video ready 🐝", f"#{result['video_id']} {result['title']}")
+        return result
+    return {"error": "no topic with enough research"}
 
 
 def job_cleanup() -> dict:
@@ -312,7 +387,7 @@ def job_learn() -> dict:
 
 
 JOBS = {"ideas": job_ideas, "produce": job_produce, "cleanup": job_cleanup, "review": job_review,
-        "learn": job_learn}
+        "learn": job_learn, "long": job_long}
 LIGHT_JOBS = {"review", "learn"}  # quick API jobs: own lock, no local models needed
 
 

@@ -292,10 +292,14 @@ def build_sources(settings) -> list[TrendSource]:
         sources.append(WikipediaDYK())
     if on("evergreen"):
         e = cfg["evergreen"]
-        sources.append(EvergreenIdeas(categories=e.get("categories", []), per_run=e.get("per_run", 8)))
+        sources.append(EvergreenIdeas(
+            categories=e.get("categories", []), per_run=e.get("per_run", 8), theme=settings.theme_name,
+            focus=settings.theme.focus if settings.theme_name else "",
+            formats=[f for f, c in settings.formats.items() if c.share > 0]))
     if on("motivation"):
         m = cfg["motivation"]
-        sources.append(Motivation(people=m.get("people", []), per_run=m.get("per_run", 2)))
+        sources.append(Motivation(people=m.get("people", []), per_run=m.get("per_run", 2),
+                                  theme=settings.theme_name))
     if on("google_trends"):
         sources.append(GoogleTrends(geo=ch.geo))
     if on("google_news"):

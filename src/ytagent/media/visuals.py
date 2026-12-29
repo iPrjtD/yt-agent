@@ -8,6 +8,7 @@ is downloaded. Nothing good enough -> the caller uses a branded card.
 
 from __future__ import annotations
 
+import difflib
 import hashlib
 import io
 import json
@@ -133,6 +134,43 @@ def names_all(subject: str, text: str) -> bool:
     distinctive = [w for w in raw if w.lower() not in _GENERIC] or raw
     return bool(distinctive) and all(
         w.lower() in words or (w.islower() and (f"{w}s" in words or f"{w}es" in words)) for w in distinctive)
+
+
+def title_names(keys: set[str], title: str) -> bool:
+    """Does a file title mention one of the distinctive words? Long words may be spelled slightly differently
+    ("Dabbawala" / "Dabbawallah")."""
+    words = _terms(title)
+    return bool(keys & words) or any(
+        difflib.SequenceMatcher(None, key, word).ratio() >= 0.85 for key in keys if len(key) >= 7
+        for word in words if word[:4] == key[:4])
+
+
+_INDIA = {"india", "indian"}
+# Places stock clips are often tagged with. A clip from one of them is wrong unless the story is about it.
+_PLACES = {"mumbai", "bombay", "delhi", "kolkata", "calcutta", "chennai", "bengaluru", "bangalore", "hyderabad",
+           "jaipur", "agra", "varanasi", "amritsar", "goa", "kerala", "rajasthan", "punjab", "gujarat", "ladakh",
+           "kashmir", "udaipur", "jodhpur", "rishikesh", "kochi", "assam", "odisha", "vietnam", "thailand", "china",
+           "japan", "indonesia", "bali", "nepal", "bangladesh", "pakistan", "lanka", "myanmar", "cambodia",
+           "philippine", "malaysia", "korea", "africa", "kenya", "mexico", "brazil", "peru", "turkey", "egypt",
+           "morocco", "italy", "france", "germany", "spain", "london", "england", "ukraine", "russia", "poland",
+           "usa", "america", "york", "california", "canada", "australia", "dubai", "europe"}
+_PEOPLE = {"people", "person", "man", "men", "woman", "women", "girl", "boy", "child", "kid", "worker", "portrait",
+           "crowd", "face", "lady", "male", "female", "student", "teacher", "runner", "cyclist", "athlete"}
+
+
+def fits_story(note: str, query: str, story: str, anywhere: bool) -> bool:
+    """Do a stock clip's tags fit a story set in India? It must be tagged India (or a place of the story) and share a
+    word with the search. A plain object or nature shot (`anywhere`) may come from anywhere if it shows no people and
+    its tags carry two of the searched words. A clip from a place the story never mentions is refused."""
+    raw = set(re.findall(r"[a-z]+", note.lower()))
+    tags, places = raw | {w.rstrip("s") for w in raw}, _PLACES & (told := _terms(story))
+    if (_PLACES & tags) - told:
+        return False
+    wanted = _terms(query) - _INDIA - _PLACES
+    shared = len(wanted & tags)
+    if tags & (_INDIA | places):
+        return shared >= 1 or not wanted
+    return anywhere and not tags & _PEOPLE and shared >= min(2, len(wanted)) and shared > 0
 
 
 def subject_bar(keys: set[str], title: str) -> float:
@@ -291,7 +329,7 @@ def commons_candidates(query: str, used: set[str], limit: int = 6, require_title
         thumb = info.get("thumburl", "")
         if f"c{page['pageid']}" in used or not _OK_LICENSES.match(licence) or info.get("width", 0) < 800 or not thumb:
             continue
-        if require_title and not key_terms(query) & _terms(page["title"]):
+        if require_title and not title_names(key_terms(query), page["title"]):
             continue
         artist = re.sub(r"<[^>]+>", "", meta.get("Artist", {}).get("value", "")).strip() or "Unknown"
         credit = "" if _NO_CREDIT.match(licence) else \
@@ -302,6 +340,55 @@ def commons_candidates(query: str, used: set[str], limit: int = 6, require_title
         if len(out) >= limit:
             break
     return out
+
+
+_NOT_PICTURES = re.compile(r"\b(logo|icon|flag|map|symbol|signature|coat of arms|seal|locator|chart|diagram)\b", re.I)
+
+
+def article_candidates(article: str) -> list[Candidate]:
+    """The pictures of the topic's own Wikipedia article: people chose them because they show the subject."""
+    try:
+        resp = httpx.get("https://en.wikipedia.org/w/api.php", timeout=30, headers=HEADERS, params={
+            "action": "query", "generator": "images", "titles": article, "gimlimit": 50, "redirects": 1,
+            "prop": "imageinfo", "iiprop": "url|extmetadata|size", "iiurlwidth": 1920, "format": "json",
+            "formatversion": 2})
+        resp.raise_for_status()
+    except httpx.HTTPError as exc:
+        log.info("no article pictures for %r: %s", article, exc)
+        return []
+    out = []
+    for page in resp.json().get("query", {}).get("pages", []):
+        info = (page.get("imageinfo") or [{}])[0]
+        meta, title, thumb = info.get("extmetadata", {}), page["title"], info.get("thumburl", "")
+        licence = meta.get("LicenseShortName", {}).get("value", "")
+        if (not title.lower().endswith((".jpg", ".jpeg", ".png")) or _NOT_PICTURES.search(title.replace("_", " "))
+                or not _OK_LICENSES.match(licence) or info.get("width", 0) < 800 or not thumb):
+            continue
+        artist = re.sub(r"<[^>]+>", "", meta.get("Artist", {}).get("value", "")).strip() or "Unknown"
+        credit = "" if _NO_CREDIT.match(licence) else \
+            f"Photo: {artist}, {licence}, via Wikimedia Commons ({info.get('descriptionurl', '')})"
+        key = hashlib.sha1(title.encode()).hexdigest()[:12]
+        path = _cache_dir() / f"article_{key}.jpg"
+        out.append(Candidate(f"w{key}", re.sub(r"/\d+px-", "/330px-", thumb),
+                             lambda u=thumb, p=path: _download(u, p), still=True,
+                             credit=credit, note=title))
+    log.info("%d usable pictures in the article %r", len(out), article)
+    return out
+
+
+def best_of(pool: list[Candidate], scene: str, used: set[str], credits: list[str], bar: float) -> Visual | None:
+    """The best unused candidate of a pool that is already known to be on topic."""
+    for cand in rank([c for c in pool if c.key not in used], scene, real_only=False):
+        if cand.sim < bar:
+            break
+        path = cand.fetch()
+        if path:
+            used.add(cand.key)
+            if cand.credit:
+                credits.append(cand.credit)
+            log.info("article picture %.3f for %r (%s)", cand.sim, scene, cand.note[:60])
+            return Visual(path, cand.still)
+    return None
 
 
 # --- selection -----------------------------------------------------------------------------------------------
@@ -368,10 +455,12 @@ def rank(candidates: list[Candidate], description: str, real_only: bool = True,
 
 def find_visual(query: str, min_seconds: float, used: set[str], credits: list[str] | None = None,
                 person: str = "", min_match: float | None = None,
-                video_bonus: float = VIDEO_BONUS, video_only: bool = False) -> Visual | None:
+                video_bonus: float = VIDEO_BONUS, video_only: bool = False,
+                accept: Callable[[str], bool] | None = None) -> Visual | None:
     """The best-matching real visual for a shot, or None if nothing clears the quality bar
     (`min_match` overrides visuals.min_match, e.g. stricter when an AI scene can be drawn instead; a bigger
-    `video_bonus` for the opening shot, where motion matters most; `video_only` skips photos)."""
+    `video_bonus` for the opening shot, where motion matters most; `video_only` skips photos;
+    `accept` judges a candidate by its tags or file title)."""
     credits = credits if credits is not None else []
     bar = min_match if min_match is not None else get_settings().visuals.min_match
     if person:  # a real photo of the subject (historical drawings/engravings of them are fine too)
@@ -382,6 +471,8 @@ def find_visual(query: str, min_seconds: float, used: set[str], credits: list[st
         description = query
     if video_only:
         pool = [c for c in pool if not c.still]
+    if accept:
+        pool = [c for c in pool if accept(c.note)]
     for cand in rank(pool, description, real_only=not person, video_bonus=video_bonus):
         # Subject images (title already names the subject; may be drawings/engravings) need a lower bar.
         if cand.sim < (MIN_SUBJECT_MATCH if person else bar):

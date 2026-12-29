@@ -55,24 +55,36 @@ def tagged_prompt(lines: list[Line], style: str) -> str:
     return direction + "\n\n" + "\n".join(f"[{ln.emotion}] {ln.text}" for ln in lines)
 
 
+def natural_prompt(lines: list[Line], style: str) -> str:
+    """Plain narration: one direction for the whole text and no emotion per line."""
+    direction = (f"Narrate this for a YouTube video as {style}. Plain, natural delivery at an even, unhurried pace, "
+                 "like talking to one person. No dramatic emphasis, no excitement, no acting. "
+                 "Say only the lines below.")
+    return direction + "\n\n" + plain_prompt(lines)
+
+
 def plain_prompt(lines: list[Line]) -> str:
     """Just the words, for models that read any direction or tag aloud."""
     return "\n".join(ln.text for ln in lines)
 
 
 def synthesize(lines: list[Line], voice: str, style: str, models: list[str],
-               plain_models: set[str] | None = None) -> Iterator[tuple[np.ndarray, int, str]]:
+               plain_models: set[str] | None = None, language: str = "", natural: bool = False,
+               ) -> Iterator[tuple[np.ndarray, int, str]]:
     """Yields one take per available model, in order; the caller checks each and keeps the first good one."""
     key = get_settings().env.gemini_api_key
     if not key:
         return
     speech = {"voiceConfig": {"prebuiltVoiceConfig": {"voiceName": voice}}}
+    if language:
+        speech["languageCode"] = language
     gen = {"responseModalities": ["AUDIO"], "speechConfig": speech}
     plain_models = plain_models or set()
     for model in models:
         if f"gemini/{model}" in _exhausted():
             continue
-        text = plain_prompt(lines) if model in plain_models else tagged_prompt(lines, style)
+        directed = natural_prompt if natural else tagged_prompt
+        text = plain_prompt(lines) if model in plain_models else directed(lines, style)
         try:
             resp = httpx.post(API.format(model=model), headers={"x-goog-api-key": key}, timeout=180,
                               json={"contents": [{"parts": [{"text": text}]}], "generationConfig": gen})

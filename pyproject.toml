@@ -59,3 +59,4 @@ select = ["E", "F", "I", "B", "UP"]
 "tests/*" = ["E501"]
 # The ASS subtitle header has fixed-format lines longer than the limit.
 "src/ytagent/media/render.py" = ["E501"]
+"src/ytagent/media/widescreen.py" = ["E501"]

@@ -131,7 +131,9 @@ def _transcribe(samples: np.ndarray, sr: int, prompt: str) -> list[tuple[str, fl
     n16 = int(len(samples) * 16000 / sr)
     audio16 = np.interp(np.linspace(0, len(samples), n16, endpoint=False), np.arange(len(samples)), samples)
     segments, _ = _whisper().transcribe(audio16.astype(np.float32), language="en", word_timestamps=True,
-                                        initial_prompt=prompt[:800], vad_filter=False)
+                                        # A hint cut off mid-sentence, or its own earlier text, makes it skip lines.
+                                        initial_prompt=prompt if len(prompt) <= 800 else None,
+                                        condition_on_previous_text=False, vad_filter=False)
     return [(w.word.strip(), w.start, w.end) for seg in segments for w in (seg.words or [])]
 
 
@@ -170,8 +172,11 @@ def spoke_extra(script_words: int, heard_words: int, tolerance: float = 1.2) -> 
     return heard_words > script_words * tolerance + 3
 
 
-def narrate_lines(lines: list, out_dir: Path, fmt=None) -> Narration:
+def narrate_lines(lines: list, out_dir: Path, fmt=None, fit_short: bool = True, min_heard: float = 0.0) -> Narration:
     """Buzzbee's voice for the whole Short in one take (Gemini TTS), verified with Whisper.
+
+    `fit_short`: speed up slightly towards the Short's target length. `min_heard`: reject a take in which less than
+    this share of the script was heard (long takes can stop early).
 
     Every take is transcribed; one that contains extra spoken words is rejected and the next model is tried.
     If no good take exists and `voice.require_host_voice` is on, raises VoiceUnavailable (identity first);
@@ -184,11 +189,15 @@ def narrate_lines(lines: list, out_dir: Path, fmt=None) -> Narration:
     n_script = sum(len(t.split()) for t in texts)
     good = None
     for samples, sr, model in synthesize(lines, cfg.host_voice, cfg.host_style, cfg.gemini_tts_models,
-                                         set(cfg.tts_plain_models)):
+                                         set(cfg.tts_plain_models), language=cfg.language_code,
+                                         natural=cfg.delivery == "natural"):
         samples = _trim_silence(samples, sr)
         heard = _transcribe(samples, sr, " ".join(texts))
         if spoke_extra(n_script, len(heard)):
             log.warning("tts %s spoke %d words for a %d-word script; rejecting take", model, len(heard), n_script)
+            continue
+        if len(heard) < n_script * min_heard:
+            log.warning("tts %s spoke only %d of %d words; rejecting take", model, len(heard), n_script)
             continue
         good = (samples, sr, model, heard)
         break
@@ -199,7 +208,7 @@ def narrate_lines(lines: list, out_dir: Path, fmt=None) -> Narration:
         return narrate(texts, out_dir, voice=cfg.voice, speed=cfg.speed)
     samples, sr, model, heard = good
     limit = get_settings().video.target_seconds - 1.5
-    if len(samples) / sr > limit:  # slightly too long: speed up (pitch kept), at most 8%
+    if fit_short and len(samples) / sr > limit:  # slightly too long: speed up (pitch kept), at most 8%
         factor = min(MAX_SPEEDUP, len(samples) / sr / limit)
         samples = _time_stretch(samples, sr, factor)
         heard = [(w, s / factor, e / factor) for w, s, e in heard]

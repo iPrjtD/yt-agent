@@ -41,6 +41,22 @@ def next_slot(now: datetime, slots: list[str], taken: list[datetime], tz: str, m
     return (now + timedelta(hours=1)).astimezone(UTC)
 
 
+_DAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
+
+
+def next_weekly_slot(now: datetime, day: str, hhmm: str, tz: str, taken: list[datetime],
+                     lead_min: int = 60) -> datetime:
+    """The next free weekly time for the long video, e.g. Sunday 11:00."""
+    zone = ZoneInfo(tz)
+    local = now.astimezone(zone)
+    hh, mm = (int(x) for x in hhmm.split(":"))
+    ahead = (_DAYS.index(day.lower()[:3]) - local.weekday()) % 7
+    when = (local + timedelta(days=ahead)).replace(hour=hh, minute=mm, second=0, microsecond=0)
+    while when < local + timedelta(minutes=lead_min) or any(abs(when - t) < timedelta(hours=12) for t in taken):
+        when += timedelta(days=7)
+    return when.astimezone(UTC)
+
+
 def _playlists(yt) -> dict[str, str]:
     resp = yt.playlists().list(part="snippet", mine=True, maxResults=50).execute()
     return {p["snippet"]["title"]: p["id"] for p in resp["items"]}
@@ -114,8 +130,12 @@ def sync() -> dict:
 
     with session_scope() as s:
         by_yt = {v.youtube_id: v for v in s.scalars(select(Video).where(Video.youtube_id.is_not(None)))}
-        taken = [v.publish_at for v in by_yt.values() if v.status == "scheduled" and v.publish_at]
-        ids = list({i["contentDetails"]["videoId"] for i in pending + approved + rejected} | set(by_yt))
+        # Shorts and the weekly video have separate slots.
+        taken, taken_long = ([v.publish_at for v in by_yt.values() if v.status == "scheduled" and v.publish_at
+                              and (v.format == "long") == is_long] for is_long in (False, True))
+        # Finished videos need no status check: that saves most of the daily API quota.
+        open_ids = {k for k, v in by_yt.items() if v.status in ("pending_review", "scheduled")}
+        ids = list({i["contentDetails"]["videoId"] for i in pending + approved + rejected} | open_ids)
         statuses = _video_status(yt, ids) if ids else {}
 
         for item in approved:
@@ -135,17 +155,23 @@ def sync() -> dict:
                 body["privacyStatus"] = "public"
                 when = now
             else:
-                when = next_slot(now, cfg.slots, taken, cfg.timezone, cfg.min_gap_hours)
+                if row and row.format == "long":
+                    weekly = get_settings().long_video
+                    when = next_weekly_slot(now, weekly.publish_day, weekly.publish_time, cfg.timezone, taken_long)
+                    taken_long.append(when)
+                else:
+                    when = next_slot(now, cfg.slots, taken, cfg.timezone, cfg.min_gap_hours)
+                    taken.append(when)
                 body.update({"privacyStatus": "private", "publishAt": when.isoformat().replace("+00:00", "Z")})
-                taken.append(when)
             yt.videos().update(part="status", body={"id": vid, "status": body}).execute()
+            if row:  # saved at once: a later error (e.g. the daily API quota) must not undo it
+                row.status = "published" if cfg.publish_mode == "now" else "scheduled"
+                row.publish_at = when
+                s.commit()
             pillar = (row.script or {}).get("pillar") if row else None
             _add_to(yt, lists.get(PLAYLIST.get(pillar, "")), vid)
             _remove_from(yt, approved, vid)
             _remove_from(yt, pending, vid)
-            if row:
-                row.status = "published" if cfg.publish_mode == "now" else "scheduled"
-                row.publish_at = when
             title = row.title if row else item["snippet"]["title"]
             key = "published_now" if cfg.publish_mode == "now" else "scheduled"
             report[key].append(f"{title} @ {when.astimezone(ZoneInfo(cfg.timezone)):%a %d %b %H:%M}")
@@ -164,8 +190,10 @@ def sync() -> dict:
             if st and st["privacyStatus"] == "public" and row.status in ("pending_review", "scheduled"):
                 row.status = "published"
                 report["went_live"].append(row.title)
-                _remove_from(yt, pending, vid)
                 question = (row.script or {}).get("comment_question", "")
                 if question:
                     row.meta = {**(row.meta or {}), "first_comment": _first_comment(yt, vid, question)}
+                s.commit()  # before anything else can fail, or the comment would be posted again next time
+            if st and st["privacyStatus"] == "public":
+                _remove_from(yt, pending, vid)
     return {k: v for k, v in report.items() if v}

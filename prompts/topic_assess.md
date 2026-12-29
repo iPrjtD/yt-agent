@@ -10,7 +10,10 @@ Idea: {title}
 Signals: {signals}
 Extra context: {context}
 
+Channel theme: {theme}
+
 Rules for judging:
+- on_theme: true only if the idea clearly fits the channel theme; false when in doubt.
 - niche_fit (0-10): how likely a broad audience is to stop scrolling, watch to the end and share it.
   Surprising facts, funny/weird things, inspiring people and great stories score high.
   Money explained (why prices rise, what things really cost, how brands make money) and surprising

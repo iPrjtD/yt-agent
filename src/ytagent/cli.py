@@ -22,12 +22,14 @@ short_app = typer.Typer(no_args_is_help=True, help="Produce Shorts.")
 app.add_typer(short_app, name="short")
 llm_app = typer.Typer(no_args_is_help=True, help="Language model setup.")
 app.add_typer(llm_app, name="llm")
+long_app = typer.Typer(no_args_is_help=True, help="The weekly long video.")
+app.add_typer(long_app, name="long")
 autopilot_app = typer.Typer(no_args_is_help=True, help="Scheduled, hands-off production.")
 app.add_typer(autopilot_app, name="autopilot")
 
 
 @autopilot_app.command("run")
-def autopilot_run(job: str = typer.Argument(..., help="ideas | produce | cleanup")) -> None:
+def autopilot_run(job: str = typer.Argument(..., help="ideas | produce | long | review | learn | cleanup")) -> None:
     """Run one autopilot job now (this is what the scheduled tasks call)."""
     from ytagent.autopilot import run
 
@@ -81,7 +83,7 @@ def autopilot_status() -> None:
             if m:
                 outcomes[m.group(2)] = f"{m.group(1)}  {m.group(3)[:110]}"
     jobs = Table("job", "latest outcome", title="Latest job results")
-    for job in ("review", "ideas", "produce", "cleanup"):
+    for job in ("review", "ideas", "produce", "long", "cleanup"):
         jobs.add_row(job, outcomes.get(job, "-"))
     console.print(jobs)
 
@@ -133,6 +135,40 @@ def autopilot_run_now(job: str = typer.Argument(..., help="review | ideas | prod
     from ytagent.schedule import run_now
 
     console.print(f"started {job}" if run_now(job) else f"[red]no task for {job!r}[/]")
+
+
+@long_app.command("make")
+def long_make(topic_id: int = typer.Option(None, help="topic to use; default: the best recent Short's"),
+              upload: bool = typer.Option(True, help="--no-upload keeps the video on this PC")) -> None:
+    """Make the weekly video now, or continue the unfinished one."""
+    from ytagent.autopilot import ensure_services, lock, setup_logging, write_ready_list
+    from ytagent.longform import make_long
+
+    setup_logging()
+    with lock(wait_s=3600):
+        ensure_services()
+        console.print(make_long(topic_id, upload=upload))
+        write_ready_list()
+
+
+@long_app.command("upload")
+def long_upload(video_id: int) -> None:
+    """Upload a finished long video made with --no-upload (private, "Pending review")."""
+    from pathlib import Path
+
+    from ytagent.db import session_scope
+    from ytagent.models import Video
+    from ytagent.publish import upload_long
+
+    with session_scope() as s:
+        video = s.get(Video, video_id)
+        if video is None or video.format != "long" or video.status != "pending_review":
+            raise typer.BadParameter(f"#{video_id} is not a finished long video")
+        if not video.youtube_id:
+            work = Path(video.meta["dir"])
+            video.youtube_id = upload_long(work / "final.mp4", video.title, video.description, video.tags,
+                                           work / "thumbnail.jpg", work / "captions.srt")
+        console.print(f"[green]uploaded (private, Pending review):[/] https://youtu.be/{video.youtube_id}")
 
 
 @short_app.command("upload")

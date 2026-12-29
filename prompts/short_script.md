@@ -11,6 +11,7 @@ Research (the ONLY facts and quotes you may use; never invent numbers, dates, na
 FORMAT: {format_name}
 {format_guide}
 
+{theme}
 Length: {min_words}-{max_words} spoken words in total (about 26-33 seconds). Short is the point: every word
 must earn its place, cut any setup or filler.
 
@@ -30,7 +31,7 @@ Structure:
 - hook_visual_query: the most striking real MOVING footage for the opening second (it must show the hook).
 - hook_text: 3-6 words shown BIG on screen in the first second, the scroll-stopper (e.g. "$5,000 BURGER",
   "THIS LAKE IS PINK", "GOATS THAT FAINT"). Not the same words as the spoken hook.
-- beats: 3 or 4 beats; each beat is 1-2 short spoken sentences (max 18 words) with momentum.
+- beats: 3 to 5 beats; each beat is 1-2 short spoken sentences (max 20 words) with momentum.
 - outro: max 8 words that flow straight back into the hook, so the replay feels seamless (e.g. hook
   "This burger costs more than a motorcycle." -> outro "...and that's why this burger"). No "follow
   for more", no goodbye: the video loops.
@@ -49,6 +50,8 @@ For every beat also give:
   For a story about one person, most beats should name that person.
 
 Style:
+- Plain and natural, like telling a friend something true. No hype words ("insane", "mind-blowing", "crazy"), no
+  exclamation marks, no shouting.
 - Sound like a real, confident human narrator: natural, warm, short sentences, simple words, contractions.
 - Accurate: only what the research supports; say "reportedly" or "legend says" when it is not certain.
 - No politics, no mocking real people, religions or tragedies.

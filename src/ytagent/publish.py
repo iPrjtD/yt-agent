@@ -56,6 +56,49 @@ def _playlist_id(yt, title: str) -> str | None:
     return next((p["id"] for p in resp["items"] if p["snippet"]["title"] == title), None)
 
 
+def _insert(yt, final: Path, body: dict) -> str:
+    media = MediaFileUpload(str(final), mimetype="video/mp4", chunksize=8 * 1024 * 1024, resumable=True)
+    request = yt.videos().insert(part="snippet,status", body=body, media_body=media)
+    response = None
+    while response is None:
+        _, response = request.next_chunk()
+    return response["id"]
+
+
+def upload_long(final: Path, title: str, description: str, tags: list[str], thumbnail: Path, captions: Path) -> str:
+    """Upload the weekly video as private into "Pending review". A missing thumbnail or caption track is only logged:
+    both can be added in YouTube Studio (custom thumbnails need a phone-verified channel)."""
+    yt = data_api()
+    video_id = _insert(yt, final, {
+        "snippet": {"title": title[:100], "description": description, "tags": tags, "categoryId": "27",
+                    "defaultLanguage": "en", "defaultAudioLanguage": "en"},
+        "status": {"privacyStatus": "private", "selfDeclaredMadeForKids": False,
+                   "containsSyntheticMedia": get_settings().publishing.contains_synthetic_media}})
+
+    def playlist() -> None:
+        target = _playlist_id(yt, "Pending review")
+        if target:
+            yt.playlistItems().insert(part="snippet", body={"snippet": {
+                "playlistId": target, "resourceId": {"kind": "youtube#video", "videoId": video_id}}}).execute()
+
+    def picture() -> None:
+        image = MediaFileUpload(str(thumbnail), mimetype="image/jpeg")
+        yt.thumbnails().set(videoId=video_id, media_body=image).execute()
+
+    def subtitles() -> None:
+        track = {"snippet": {"videoId": video_id, "language": "en", "name": "English"}}
+        file = MediaFileUpload(str(captions), mimetype="application/octet-stream")
+        yt.captions().insert(part="snippet", body=track, media_body=file).execute()
+
+    for name, step in (("playlist entry", playlist), ("thumbnail", picture), ("captions", subtitles)):
+        try:
+            step()
+        except Exception as exc:  # the video itself is up: never upload it twice because of an extra
+            log.warning("%s for %s failed: %s", name, video_id, str(exc)[:300])
+    log.info("uploaded long video %s (private, pending review)", video_id)
+    return video_id
+
+
 def upload_private(final: Path, script: ShortScript, description: str, recommended: bool = False) -> str:
     """Upload as private and file it under "Pending review" (and "⭐ Recommended" when its quality score is
     high: review those first). Returns the YouTube video id."""
@@ -66,12 +109,7 @@ def upload_private(final: Path, script: ShortScript, description: str, recommend
         "status": {"privacyStatus": "private", "selfDeclaredMadeForKids": False,
                    "containsSyntheticMedia": get_settings().publishing.contains_synthetic_media},
     }
-    media = MediaFileUpload(str(final), mimetype="video/mp4", chunksize=8 * 1024 * 1024, resumable=True)
-    request = yt.videos().insert(part="snippet,status", body=body, media_body=media)
-    response = None
-    while response is None:
-        _, response = request.next_chunk()
-    video_id = response["id"]
+    video_id = _insert(yt, final, body)
     for title in ["Pending review"] + ([RECOMMENDED] if recommended else []):
         playlist = _playlist_id(yt, title)
         if playlist:

@@ -71,16 +71,19 @@ def run_learning() -> dict:
     by_format: dict[str, list[float]] = {}
     rows = []
     with session_scope() as s:
-        for v in s.scalars(select(Video).where(Video.youtube_id.is_not(None), Video.status == "published")):
+        for v in s.scalars(select(Video).where(
+                Video.youtube_id.is_not(None), Video.status == "published", Video.format == "short")):
             data = stats.get(v.youtube_id)
             if data is None:
                 continue
             v.meta = {**(v.meta or {}), "stats": {**data, "fetched": now.isoformat(timespec="minutes")}}
             fmt = (v.script or {}).get("pillar") or "?"
+            rows.append((fmt, v.id, v.title or "", data, (v.meta or {}).get("quality", {}).get("score")))
+            if settings.theme_name and (v.meta or {}).get("theme") != settings.theme_name:
+                continue  # reported, but Shorts from before this theme must not steer its mix
             published = v.publish_at or v.created_at
             if published and published.replace(tzinfo=published.tzinfo or UTC) < now - timedelta(days=MATURE_DAYS):
                 by_format.setdefault(fmt, []).append(performance(data))
-            rows.append((fmt, v.id, v.title or "", data, (v.meta or {}).get("quality", {}).get("score")))
     base = {name: f.share for name, f in settings.formats.items()}
     shares = learned_shares(base, by_format)
     evidence = {}
@@ -94,7 +97,8 @@ def run_learning() -> dict:
             "subs": sum(d.get("subscribersGained") or 0 for d in mine)}
     data_dir = settings.data_dir
     (data_dir / "learned_mix.json").write_text(json.dumps(
-        {"updated": now.isoformat(timespec="minutes"), "shares": shares, "evidence": evidence}, indent=2),
+        {"updated": now.isoformat(timespec="minutes"), "theme": settings.theme_name, "shares": shares,
+         "evidence": evidence}, indent=2),
         encoding="utf-8")
     _write_report(data_dir / "PERFORMANCE.md", rows, evidence, shares, base)
     return {"videos": len(rows), "shares": shares}

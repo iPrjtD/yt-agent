@@ -53,6 +53,20 @@ class LlmCfg(BaseModel):
     hosted_timeout_s: int = 120
 
 
+class ThemeCfg(BaseModel):
+    """One focused series. While enabled it overrides the general mix (niches, idea categories, people, format
+    shares, idea sources); the general settings stay in the file and return when it is disabled."""
+
+    enabled: bool = False
+    name: str = ""                  # saved on topics and Shorts, so caps and learning count only this series
+    focus: str = ""                 # what every Short must be about (idea, scoring and script prompts)
+    niches: list[str] = Field(default_factory=list)
+    categories: list[str] = Field(default_factory=list)
+    people_groups: list[str] = Field(default_factory=list)
+    formats: dict[str, float] = Field(default_factory=dict)
+    sources: list[str] = Field(default_factory=list)
+
+
 class ScoringCfg(BaseModel):
     w_traffic: float = 0.30
     w_corroboration: float = 0.25
@@ -75,6 +89,8 @@ class VoiceCfg(BaseModel):
     host_voice: str = "Puck"
     host_style: str = "the channel's cheerful, curious cartoon bee host"
     require_host_voice: bool = True
+    language_code: str = ""         # accent, e.g. "en-IN" (Indian English); "" = the voice's default
+    delivery: str = "expressive"    # natural: plain even narration | expressive: an emotion per line + quips
     gemini_tts_models: list[str] = Field(default_factory=list)
     tts_plain_models: list[str] = Field(default_factory=list)
     engine: str = "kokoro"
@@ -109,7 +125,29 @@ class AutopilotCfg(BaseModel):
     keep_video_days: int = 7        # then delete final.mp4/voice.wav of finished Shorts (they live on YouTube)
     cleanup_at: str = "05:30"
     score_limit: int = 12
+    max_drafts_per_day: int = 0     # 0 = no limit
+    max_pending_review: int = 0     # skip production while this many Shorts wait for review; 0 = no limit
     require_gemini_writer: bool = True
+
+
+class LongVideoCfg(BaseModel):
+    """The weekly widescreen video (see longform.py)."""
+
+    enabled: bool = False
+    check_at: str = "14:00"         # daily check: continue an unfinished video, or start one when it is due
+    every_days: int = 6
+    min_words: int = 1200           # the natural voice speaks ~2.5 words/s: about 8-10 minutes
+    max_words: int = 1500
+    min_chapters: int = 5
+    max_chapters: int = 6
+    min_minutes: float = 5.0        # QA limits
+    max_minutes: float = 12.0
+    ai_style: str = ("quiet hand-painted gouache illustration, muted natural colours, visible brush strokes, authentic "
+                     "Indian setting and people, wide documentary composition, no text, no letters, no watermark")
+    max_attempts: int = 6           # runs (days) before an unfinished video is given up
+    publish_day: str = "sun"
+    publish_time: str = "11:00"
+    hashtags: str = "#buzzbee #india"
 
 
 class PublishingCfg(BaseModel):
@@ -132,6 +170,7 @@ class FormatCfg(BaseModel):
 
 class Settings(BaseModel):
     channel: ChannelCfg
+    theme: ThemeCfg = Field(default_factory=ThemeCfg)
     llm: LlmCfg
     formats: dict[str, FormatCfg] = Field(default_factory=dict)
     trends: TrendsCfg
@@ -140,9 +179,15 @@ class Settings(BaseModel):
     video: VideoCfg = Field(default_factory=VideoCfg)
     publishing: PublishingCfg = Field(default_factory=PublishingCfg)
     autopilot: AutopilotCfg = Field(default_factory=AutopilotCfg)
+    long_video: LongVideoCfg = Field(default_factory=LongVideoCfg)
     visuals: VisualsCfg = Field(default_factory=VisualsCfg)
     paths: PathsCfg = Field(default_factory=PathsCfg)
     env: Env = Field(default_factory=Env)
+
+    @property
+    def theme_name(self) -> str:
+        """Name of the active theme, "" for the general mix."""
+        return self.theme.name if self.theme.enabled else ""
 
     @property
     def data_dir(self) -> Path:
@@ -151,9 +196,32 @@ class Settings(BaseModel):
         return path
 
 
+def apply_theme(settings: Settings) -> Settings:
+    """Narrow the general settings to the active theme."""
+    theme = settings.theme
+    if not theme.enabled:
+        return settings
+    unknown = set(theme.formats) - set(settings.formats)
+    if not theme.name or not theme.focus or not theme.formats or unknown:
+        raise ValueError(f"theme needs name, focus and formats defined under `formats:` (unknown: {unknown})")
+    settings.channel.niches = theme.niches or settings.channel.niches
+    for name, fmt in settings.formats.items():
+        fmt.share = theme.formats.get(name, 0.0)
+    sources = settings.trends.sources
+    if theme.sources:
+        for name, cfg in sources.items():
+            cfg["enabled"] = name in theme.sources
+    if theme.categories and "evergreen" in sources:
+        sources["evergreen"]["categories"] = theme.categories
+    people = sources.get("motivation", {}).get("people")
+    if theme.people_groups and isinstance(people, dict):
+        sources["motivation"]["people"] = {g: people[g] for g in theme.people_groups}
+    return settings
+
+
 def load_settings(path: Path | None = None) -> Settings:
     raw = yaml.safe_load((path or ROOT / "config" / "settings.yaml").read_text(encoding="utf-8"))
-    return Settings(**raw)
+    return apply_theme(Settings(**raw))
 
 
 @lru_cache(maxsize=1)

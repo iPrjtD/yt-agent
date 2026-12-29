@@ -10,6 +10,7 @@ import random
 import re
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from itertools import zip_longest
 from typing import Literal
 
 import httpx
@@ -63,6 +64,9 @@ class EvergreenIdeas:
     categories: list[str]
     per_run: int = 8
     name: str = "evergreen"
+    theme: str = ""
+    focus: str = ""
+    formats: list[str] = field(default_factory=list)
 
     def fetch(self, client: httpx.Client) -> list[TrendItem]:
         rng = random.Random(datetime.now(UTC).strftime("%Y%m%d%H"))
@@ -77,26 +81,40 @@ class EvergreenIdeas:
             "destinations). History and famous people fit 'facts' or 'story'. Avoid politics, current wars, "
             "tragedies, medical advice and anything you are unsure "
             "is true. No generic topics like 'facts about space'.")
+        if self.focus:
+            prompt += (f"\n\nTHEME, stricter than everything above: {self.focus}\nEvery idea must clearly fit this "
+                       "theme and name the specific person, place, dish or thing. Prefer lesser-known stories over "
+                       f"ones everybody has heard. Use only these formats: {', '.join(self.formats)}.")
         # One call per run, and idea quality drives everything downstream: use the writer model.
         ideas = llm.complete_json("writer", [{"role": "user", "content": prompt}], IdeaList).ideas
         return [TrendItem(source="evergreen", external_id=topic_key(i.title), title=i.title, strength=0.6,
-                          context=f"format hint: {i.format}", raw={"format": i.format})
+                          context=f"format hint: {i.format}",
+                          raw={"format": i.format, "theme": self.theme})
                 for i in ideas[: self.per_run]]
 
 
 @dataclass
 class Motivation:
-    people: list[str] = field(default_factory=list)
+    # A plain list, or lists by group (settings.yaml): then each run takes people from different groups.
+    people: list[str] | dict[str, list[str]] = field(default_factory=list)
     per_run: int = 2
     name: str = "motivation"
+    theme: str = ""
+
+    def pick(self, rng: random.Random) -> list[str]:
+        groups = list(self.people.values()) if isinstance(self.people, dict) else [self.people]
+        shuffled = [rng.sample(g, k=len(g)) for g in rng.sample(groups, k=len(groups))]
+        # Round-robin: one person from every group before a second from any.
+        rounds = [p for row in zip_longest(*shuffled) for p in row if p is not None]
+        return rounds[: self.per_run]
 
     def fetch(self, client: httpx.Client) -> list[TrendItem]:
         rng = random.Random(datetime.now(UTC).strftime("%Y%m%d"))
         items = []
-        for person in rng.sample(self.people, k=min(self.per_run, len(self.people))):
+        for person in self.pick(rng):
             theme = rng.choice(MOTIVATION_THEMES)
             title = f"{person} on {theme}"
             items.append(TrendItem(source="motivation", external_id=topic_key(title), title=title, strength=0.65,
                                    context=f"format hint: motivation; person: {person}; theme: {theme}",
-                                   raw={"person": person, "theme": theme}))
+                                   raw={"person": person, "about": theme, "theme": self.theme}))
         return items

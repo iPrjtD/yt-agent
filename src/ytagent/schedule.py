@@ -66,6 +66,11 @@ def tasks() -> list[dict]:
       <Repetition><Interval>PT{cfg.produce_every_hours}H</Interval><Duration>P1D</Duration></Repetition>""",
                 "description": f"Buzzbee: make and upload one Short every {cfg.produce_every_hours} h",
                 "limit": "PT90M"})  # a slow run just skips the next hour (IgnoreNew)
+    weekly = get_settings().long_video
+    if weekly.enabled:
+        out.append({"name": "Long", "job": "long", "start": f"{today}T{weekly.check_at}:00", "repetition": "",
+                    "description": "Buzzbee: weekly long video (daily check: continue it, or start one when due)",
+                    "limit": "PT4H"})
     out.append({"name": "Cleanup", "job": "cleanup", "start": f"{today}T{cfg.cleanup_at}:00", "repetition": "",
                 "description": "Buzzbee: clear old cache files", "limit": "PT15M"})
     out.append({"name": "Learn", "job": "learn", "start": f"{today}T06:10:00", "repetition": "",

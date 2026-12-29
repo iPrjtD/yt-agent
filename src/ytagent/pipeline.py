@@ -45,7 +45,8 @@ def _previous_attempt(work: Path) -> Path | None:
     """An earlier folder for the same topic that already has a brief and script (resume after a failure)."""
     slug = work.name.split("-", 1)[1]
     for folder in sorted(work.parent.glob(f"*-{slug}"), reverse=True):
-        if folder != work and (folder / "script.json").exists() and (folder / "brief.json").exists():
+        same_topic = re.fullmatch(rf"\d+-{re.escape(slug)}", folder.name)  # not the weekly video "0898-long-..."
+        if same_topic and folder != work and (folder / "script.json").exists() and (folder / "brief.json").exists():
             return folder
     return None
 
@@ -62,8 +63,9 @@ def format_shares() -> dict[str, float]:
     learned = get_settings().data_dir / "learned_mix.json"
     if learned.exists():
         try:
-            shares.update({k: float(v) for k, v in json.loads(learned.read_text("utf-8"))["shares"].items()
-                           if k in shares})
+            data = json.loads(learned.read_text("utf-8"))
+            if data.get("theme", "") == get_settings().theme_name:  # a mix learned for another theme is useless
+                shares.update({k: float(v) for k, v in data["shares"].items() if shares.get(k, 0) > 0})
         except (ValueError, KeyError, TypeError):
             log.warning("ignoring unreadable %s", learned.name)
     return {k: v for k, v in shares.items() if v > 0}
@@ -72,21 +74,26 @@ def format_shares() -> dict[str, float]:
 def pick_topic(topic_id: int | None, fmt: str | None = None) -> tuple[Topic, str]:
     """Explicit topic, else the best topic of the format furthest below its target share of recent videos."""
     shares = format_shares()
+    theme = get_settings().theme_name
     with session_scope() as s:
         if topic_id:
             topic = s.get(Topic, topic_id)
             if topic is None:
                 raise ValueError(f"topic {topic_id} not found")
             return topic, fmt or _format_of(topic)
-        recent = s.scalars(select(Video).where(Video.status != "failed").order_by(Video.id.desc()).limit(20)).all()
+        made = select(Video).where(Video.status != "failed", Video.format == "short")
+        if theme:
+            made = made.where(Video.meta["theme"].astext == theme)
+        recent = s.scalars(made.order_by(Video.id.desc()).limit(20)).all()
         counts = Counter(v.script.get("pillar") for v in recent if v.script)
         total = max(1, sum(counts.values()))
         order = [fmt] if fmt else sorted(shares, key=lambda f: counts[f] / total - shares[f])
         for want in order:
-            topic = s.scalar(
-                select(Topic).where(Topic.status == "scored", Topic.llm["content_format"].astext == want,
-                                    Topic.llm["best_format"].astext.in_(["short", "both"]))
-                .order_by(Topic.score.desc()).limit(1))
+            ready = select(Topic).where(Topic.status == "scored", Topic.llm["content_format"].astext == want,
+                                        Topic.llm["best_format"].astext.in_(["short", "both"]))
+            if theme:
+                ready = ready.where(Topic.llm["theme"].astext == theme)
+            topic = s.scalar(ready.order_by(Topic.score.desc()).limit(1))
             if topic:
                 return topic, want
         raise ValueError("no scored topic available: run `ytagent trends run` first")
@@ -247,7 +254,11 @@ def quality(parts: list[tuple[bool, str, float]], duration: float, niche_fit: fl
 
 def main_subject(plan: MemePlan) -> str:
     """The subject most shots name (the thing or place the Short is about), if at least two do."""
-    names = Counter(s.subject.strip() for step in [plan.hook, *plan.beats] for s in step.shots if s.subject.strip())
+    return main_subject_of([s for step in [plan.hook, *plan.beats] for s in step.shots])
+
+
+def main_subject_of(shots: list) -> str:
+    names = Counter(s.subject.strip() for s in shots if s.subject.strip())
     name, count = names.most_common(1)[0] if names else ("", 0)
     return name if count >= 2 else ""
 
@@ -332,7 +343,7 @@ def make_short(topic_id: int | None = None, upload: bool | None = None, fmt: str
         for unit, (text, step) in enumerate(spoken):
             tts_lines.append(Line("Narrator", text, step.emotion))
             unit_of_line.append(unit)
-            if step.buzz_line:
+            if step.buzz_line and settings.voice.delivery != "natural":  # quips sound acted
                 tts_lines.append(Line("Buzzbee", step.buzz_line, "playful"))
                 unit_of_line.append(unit)
         n_units = len(script.beats) + 2
@@ -421,7 +432,8 @@ def make_short(topic_id: int | None = None, upload: bool | None = None, fmt: str
         row.status, row.title, row.description, row.tags = status, script.title, description, script.tags
         row.script, row.youtube_id = script.model_dump(), youtube_id
         row.meta = {"dir": str(work), "duration": narration.duration, "problems": problems,
-                    "sources": [x.url for x in brief.sources], "quality": score, "recommended": recommended}
+                    "sources": [x.url for x in brief.sources], "quality": score, "recommended": recommended,
+                    "theme": settings.theme_name}
         s.get(Topic, topic.id).status = "used"
     return {"video_id": video_id, "title": script.title, "dir": str(work), "status": status,
             "duration_s": round(narration.duration, 1), "problems": problems, "youtube_id": youtube_id,

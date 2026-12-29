@@ -48,10 +48,10 @@ def _count_one() -> None:
     _counter().write_text(json.dumps({"day": day, "count": _used_today() + 1}), encoding="utf-8")
 
 
-def generate(scene: str, cache_dir: Path) -> Path | None:
-    """Draw `scene` in the channel's illustration style; cached by prompt. None if unavailable or failed."""
+def generate(scene: str, cache_dir: Path, style: str = "") -> Path | None:
+    """Draw `scene` in the channel's illustration style (or `style`); cached by prompt. None if unavailable."""
     cfg = get_settings()
-    prompt = f"{scene.strip().rstrip('.')}. {cfg.visuals.ai_style}"
+    prompt = f"{scene.strip().rstrip('.')}. {style or cfg.visuals.ai_style}"
     path = cache_dir / f"ai_{hashlib.sha1(prompt.encode()).hexdigest()[:16]}.jpg"
     if path.exists():
         return path
@@ -63,6 +63,11 @@ def generate(scene: str, cache_dir: Path) -> Path | None:
                           json={"prompt": prompt[:2000], "steps": 4}, timeout=120)
     except httpx.HTTPError as exc:
         log.warning("AI image failed: %s", exc)
+        return None
+    if resp.status_code == 429 and "daily" in resp.text:  # the free allocation ran out before our own cap
+        _counter().write_text(json.dumps({"day": datetime.now(UTC).date().isoformat(), "count": _cap()}),
+                              encoding="utf-8")
+        log.warning("AI images: the free daily allocation is used up; no more today")
         return None
     if resp.status_code != 200:
         log.warning("AI image HTTP %s: %s", resp.status_code, resp.text[:200])

@@ -29,6 +29,7 @@ class TopicAssessment(BaseModel):
     sensitive: bool
     blocked: bool
     evergreen: bool
+    on_theme: bool = Field(description="true only if the idea clearly fits the channel theme")
     content_format: Literal["facts", "funny", "motivation", "story", "trending", "money", "world"]
     best_format: Literal["short", "long", "both"]
     angle: str
@@ -46,12 +47,13 @@ def _hint_format(topic: Topic) -> str:
     return "facts"
 
 
-def _stored(topic: Topic) -> TopicAssessment | None:
+def _stored(topic: Topic, theme: str = "") -> TopicAssessment | None:
     """The saved assessment; older ones without content_format get it from the source hint."""
-    if not topic.llm:
-        return None
+    if not topic.llm or (theme and topic.llm.get("theme") != theme):
+        return None  # judged for another theme (or none): judge again
     data = {k: v for k, v in topic.llm.items() if v is not None}
     data.setdefault("content_format", _hint_format(topic))
+    data.setdefault("on_theme", True)
     if "content_format" not in topic.llm or topic.llm["content_format"] is None:
         topic.llm = {**topic.llm, "content_format": data["content_format"]}
     return TopicAssessment(**data)
@@ -105,11 +107,22 @@ def assess(topic: Topic, signals: list[TrendSignal], settings: Settings) -> Topi
     prompt = (ROOT / "prompts" / "topic_assess.md").read_text(encoding="utf-8").format(
         channel_desc=channel_desc, geo=ch.geo, language=ch.language,
         blocked="; ".join(ch.blocked_topics) or "nothing listed",
+        theme=settings.theme.focus if settings.theme_name else "no special theme: any idea that suits the channel",
         title=topic.title,
         signals=", ".join(f"{s.source} strength {s.strength:.2f}" for s in signals[-6:]),
         context=context[:1500] or "none",
     )
-    return llm.complete_json("fast", [{"role": "user", "content": prompt}], TopicAssessment)
+    result = llm.complete_json("fast", [{"role": "user", "content": prompt}], TopicAssessment)
+    enabled = [f for f, c in settings.formats.items() if c.share > 0]
+    if settings.theme_name and result.content_format not in enabled:  # else the topic could never be picked
+        hint = _hint_format(topic)
+        result.content_format = hint if hint in enabled else enabled[0]
+    return result
+
+
+def in_theme(signals: list[TrendSignal], theme: str) -> bool:
+    """Was this topic proposed for the active theme? Everything counts when no theme is active."""
+    return not theme or any(sig.raw.get("theme") == theme for sig in signals)
 
 
 def score_topics(s: Session, settings: Settings, llm_limit: int = 20) -> dict[str, int]:
@@ -118,23 +131,25 @@ def score_topics(s: Session, settings: Settings, llm_limit: int = 20) -> dict[st
     topics = s.scalars(
         select(Topic).where(Topic.status.in_(["new", "scored"])).options(selectinload(Topic.signals))
     ).all()
+    theme = settings.theme_name
+    topics = [t for t in topics if in_theme(t.signals, theme)]  # leave the general backlog untouched
     ranked = []
     for topic in topics:
         recent = [x for x in topic.signals if x.observed_at >= now - SIGNAL_WINDOW] or topic.signals
         hours = (now - topic.first_seen_at).total_seconds() / 3600
         h = heuristic(recent, hours, settings.trends.scoring.freshness_half_life_h)
-        assessment = _stored(topic)
+        assessment = _stored(topic, theme)
         ranked.append((combine(h, assessment, settings), topic, recent, h))
 
     assessed = rejected = 0
     # Evergreen ideas first (the channel's core content), then everything else by provisional score.
     ranked.sort(key=lambda r: (any(sig.source in IDEA_SOURCES for sig in r[2]), r[0]), reverse=True)
     for provisional, topic, recent, h in ranked:
-        assessment = _stored(topic)
+        assessment = _stored(topic, theme)
         if assessment is None and assessed < llm_limit:
             try:
                 assessment = assess(topic, recent, settings)
-                topic.llm = assessment.model_dump()
+                topic.llm = {**assessment.model_dump(), "theme": theme}
                 topic.summary = assessment.summary
                 assessed += 1
             except Exception as exc:
@@ -145,7 +160,8 @@ def score_topics(s: Session, settings: Settings, llm_limit: int = 20) -> dict[st
         if assessment is None:
             continue
         from_trends = not any(sig.source in IDEA_SOURCES for sig in recent)
-        if assessment.blocked or assessment.sensitive or newsy(topic.title, assessment, from_trends):
+        off_theme = bool(theme) and not assessment.on_theme
+        if off_theme or assessment.blocked or assessment.sensitive or newsy(topic.title, assessment, from_trends):
             topic.status = "rejected"
             rejected += 1
         else:

@@ -206,7 +206,7 @@ def test_trend_topics_that_read_like_news_are_rejected():
 
     def a(fit, evergreen=True):
         return TopicAssessment(summary="s", category="c", niche_fit=fit, ad_safety=9, sensitive=False, blocked=False,
-                               evergreen=evergreen, content_format="facts", best_format="short", angle="a")
+                               evergreen=evergreen, on_theme=True, content_format="facts", best_format="short", angle="a")
 
     assert newsy("Maharashtra Weather Alert: October 29-31", a(8), from_trends=True)
     assert newsy("Jisoo's dark new MV", a(8), from_trends=True)

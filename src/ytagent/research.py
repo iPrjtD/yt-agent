@@ -117,6 +117,21 @@ def wikipedia_summary(client: httpx.Client, query: str) -> Source | None:
                   text=text)
 
 
+def wikipedia_article(client: httpx.Client, title: str) -> Source | None:
+    """The full plain text of the article best matching `title` (for long videos)."""
+    hits = _wiki_get(client, "wikipedia", action="query", list="search", srsearch=title,
+                     srlimit=1).get("query", {}).get("search", [])
+    if not hits:
+        return None
+    name = hits[0]["title"]
+    pages = _wiki_get(client, "wikipedia", action="query", prop="extracts", explaintext=1,
+                      titles=name)["query"]["pages"]
+    text = pages[0].get("extract", "") if pages else ""
+    if len(text) < 300:
+        return None
+    return Source(title=f"Wikipedia: {name}", url=f"https://en.wikipedia.org/wiki/{name.replace(' ', '_')}", text=text)
+
+
 def build_format_brief(topic: str, fmt: str, person: str = "", context_urls: list[str] | None = None) -> Brief:
     """Format-aware research: verified quotes + biography for motivation, Wikipedia + web for the rest."""
     with httpx.Client(headers={"User-Agent": USER_AGENT}, timeout=20, follow_redirects=True) as client:

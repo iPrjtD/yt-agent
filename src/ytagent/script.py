@@ -13,7 +13,12 @@ from ytagent.research import Brief
 
 log = logging.getLogger(__name__)
 
-MIN_WORDS, MAX_WORDS = 50, 62  # with pauses and quips Buzzbee speaks ~1.8 words/s: about 27-33 s
+MIN_WORDS, MAX_WORDS = 50, 62  # expressive delivery with pauses and quips, ~1.8 words/s: about 27-33 s
+NATURAL_WORDS = (68, 80)       # plain narration without quips, ~2.5 words/s: about 27-32 s
+
+
+def word_range() -> tuple[int, int]:
+    return NATURAL_WORDS if get_settings().voice.delivery == "natural" else (MIN_WORDS, MAX_WORDS)
 
 
 class Beat(BaseModel):
@@ -48,17 +53,22 @@ class ShortScript(BaseModel):
 def write_short(brief: Brief, fmt: str = "facts", angle: str = "") -> ShortScript:
     ch = get_settings().channel
     guide = (ROOT / "prompts" / "formats" / f"{fmt}.md").read_text(encoding="utf-8").strip()
+    settings = get_settings()
+    theme = (f"SERIES THEME (this Short is one of a series): {settings.theme.focus}\nName the specific place or person "
+             "early and make clear why it is remarkable. Viewers in India may know the famous version: give them the "
+             "detail they have not heard.\n" if settings.theme_name else "")
+    low, high = word_range()
     prompt = (ROOT / "prompts" / "short_script.md").read_text(encoding="utf-8").format(
         channel=ch.name, topic=brief.topic, angle=angle or "whatever makes it most engaging",
         research=brief.as_prompt() or "(no sources found: only use widely known, non-controversial facts)",
-        format_name=fmt, format_guide=guide, min_words=MIN_WORDS, max_words=MAX_WORDS,
+        format_name=fmt, format_guide=guide, theme=theme, min_words=low, max_words=high,
     )
     messages = [{"role": "user", "content": prompt}]
     script = llm.complete_json("writer", messages, ShortScript, temperature=0.8)
     words = script.word_count()
-    if not MIN_WORDS * 0.85 <= words <= MAX_WORDS * 1.1:
+    if not low * 0.85 <= words <= high * 1.1:
         log.info("script has %d words, asking for a resize", words)
-        fix = (f"The script has {words} spoken words; it must have {MIN_WORDS}-{MAX_WORDS}. "
+        fix = (f"The script has {words} spoken words; it must have {low}-{high}. "
                "Rewrite it to fit, same JSON format.")
         messages += [{"role": "assistant", "content": script.model_dump_json()}, {"role": "user", "content": fix}]
         script = llm.complete_json("writer", messages, ShortScript)
