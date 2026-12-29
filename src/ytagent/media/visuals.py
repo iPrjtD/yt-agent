@@ -154,6 +154,13 @@ _PLACES = {"mumbai", "bombay", "delhi", "kolkata", "calcutta", "chennai", "benga
            "philippine", "malaysia", "korea", "africa", "kenya", "mexico", "brazil", "peru", "turkey", "egypt",
            "morocco", "italy", "france", "germany", "spain", "london", "england", "ukraine", "russia", "poland",
            "usa", "america", "york", "california", "canada", "australia", "dubai", "europe"}
+_PLACES |= {"denmark", "copenhagen", "sweden", "norway", "finland", "iceland", "netherland", "amsterdam", "belgium",
+            "switzerland", "austria", "vienna", "greece", "athen", "roman", "rome", "venice", "paris", "berlin",
+            "scotland",
+            "ireland", "portugal", "lisbon", "prague", "czech", "hungary", "budapest", "romania", "bulgaria", "croatia",
+            "serbia", "istanbul", "israel", "jordan", "iran", "iraq", "arabia", "tokyo", "kyoto", "beijing", "shanghai",
+            "taiwan", "singapore", "hanoi", "bangkok", "laos", "texas", "florida", "chicago", "chile", "argentina",
+            "colombia", "cuba", "tanzania", "ethiopia", "nigeria", "zealand"}
 _PEOPLE = {"people", "person", "man", "men", "woman", "women", "girl", "boy", "child", "kid", "worker", "portrait",
            "crowd", "face", "lady", "male", "female", "student", "teacher", "runner", "cyclist", "athlete"}
 

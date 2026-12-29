@@ -288,7 +288,7 @@ def job_produce() -> dict:
     if limit:
         log.info("no Short made: %s", limit)
         return {"skipped": limit}
-    if settings.autopilot.require_gemini_writer and not gemini_writer_available():
+    if settings.autopilot.require_gemini_writer and not gemini_writer_available(full=True):
         notify("Buzzbee: production postponed", "Gemini daily quota is used up; the next run will try again.")
         return {"skipped": "gemini quota"}
     last_error = ""

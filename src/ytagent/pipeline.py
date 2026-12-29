@@ -27,7 +27,7 @@ from ytagent.providers.images import generate as generate_scene
 from ytagent.providers.tts import Line
 from ytagent.publish import full_description, upload_private, write_package
 from ytagent.research import Brief, Source, build_format_brief
-from ytagent.script import MemePlan, ShortScript, plan_meme, unsupported, write_short
+from ytagent.script import MemePlan, ShortScript, fits_series, plan_meme, unsupported, write_short
 
 log = logging.getLogger(__name__)
 
@@ -299,11 +299,18 @@ def _person(topic: Topic) -> str:
 
 
 def _facts_hold(script: ShortScript, brief: Brief) -> bool:
-    """Final check of the finished text (earlier fixes included), needed to publish without a person reading it."""
+    """Final check of the finished text (earlier fixes included), needed to publish without a person reading it: every
+    claim is supported, and it really is a story of the series."""
     if not brief.sources:
         return False
     try:
         issues = unsupported(script, brief)
+        settings = get_settings()
+        if not issues and settings.theme_name:
+            verdict = fits_series(script, settings.theme.focus)
+            if not (verdict.about_theme and verdict.worth_watching):
+                log.info("editor check, left for your approval: %s", verdict.reason)
+                return False
     except Exception as exc:  # e.g. no quota left: the Short then waits for approval
         log.warning("final fact check not possible: %s", exc)
         return False
@@ -349,6 +356,9 @@ def make_short(topic_id: int | None = None, upload: bool | None = None, fmt: str
         log.info("script ready: %r; planning shots", script.title)
         plan = _load_or_plan(previous, work, script, fmt)
         _fill_subjects(script, person)
+        if settings.voice.delivery == "natural":  # joke captions clash with a calm true story
+            for step in [plan.hook, *plan.beats]:
+                step.meme_top = step.meme_bottom = ""
         subjects = [person or script.beats[0].subject] + [b.subject for b in script.beats]
         main = main_subject(plan)
         used, credits = set(), []

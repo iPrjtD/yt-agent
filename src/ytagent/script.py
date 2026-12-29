@@ -137,6 +137,22 @@ def unsupported(script: ShortScript, brief: Brief) -> list[Issue]:
     return llm.complete_json("writer", [{"role": "user", "content": prompt}], FactCheck).issues
 
 
+class SeriesCheck(BaseModel):
+    reason: str = Field(description="one short sentence")
+    about_theme: bool = Field(description="the hook and most lines are about the series theme itself")
+    worth_watching: bool = Field(description="one clear, surprising story with a payoff, not a list of general facts")
+
+
+def fits_series(script: ShortScript, focus: str) -> SeriesCheck:
+    """Would an editor of the series run this Short?"""
+    lines = "\n".join(script.lines())
+    return llm.complete_json("writer", [{"role": "user", "content": (
+        f"You are the strict editor of a YouTube Shorts series: {focus}\n\nTitle: {script.title}\nScript:\n{lines}\n\n"
+        "Judge it. about_theme is false when another country gets as much attention as India, or when India is only "
+        "mentioned in passing. worth_watching is false when it is generic, has no payoff, or uses jargon without "
+        "explaining it.")}], SeriesCheck)
+
+
 def fact_check(script: ShortScript, brief: Brief, messages: list[dict]) -> ShortScript:
     """Have the writer fix unsupported lines once."""
     issues = unsupported(script, brief)

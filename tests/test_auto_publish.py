@@ -68,6 +68,28 @@ def test_leftover_drafts_do_not_stop_production(monkeypatch):
         assert autopilot._draft_counts("india-stories")[1] == waiting
 
 
+@pytest.mark.parametrize(("issues", "theme", "good", "ok"), [
+    ([], True, True, True), (["x"], True, True, False), ([], False, True, False), ([], True, False, False)])
+def test_final_check_needs_facts_theme_and_a_story(monkeypatch, issues, theme, good, ok):
+    from ytagent import pipeline
+    from ytagent.script import SeriesCheck
+
+    problems = [SimpleNamespace(line=0, problem=x) for x in issues]
+    monkeypatch.setattr(pipeline, "unsupported", lambda *a: problems)
+    monkeypatch.setattr(pipeline, "fits_series", lambda *a: SeriesCheck(
+        reason="r", about_theme=theme, worth_watching=good))
+    assert pipeline._facts_hold(None, SimpleNamespace(sources=["s"])) is ok
+    assert not pipeline._facts_hold(None, SimpleNamespace(sources=[]))
+
+
+def test_footage_of_another_country_is_refused():
+    from ytagent.media.visuals import fits_story
+
+    story = "The bronze statues of ancient India"
+    assert not fits_story("statue, sculpture, bronze, Copenhagen, Denmark", "bronze statue close up", story, True)
+    assert fits_story("statue, sculpture, bronze", "bronze statue close up", story, True)
+
+
 class FakeYouTube:
     """Just enough of the Data API: playlists with items, video status and updates."""
 
