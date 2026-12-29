@@ -127,14 +127,19 @@ class FactCheck(BaseModel):
     issues: list[Issue]
 
 
-def fact_check(script: ShortScript, brief: Brief, messages: list[dict]) -> ShortScript:
-    """Flag spoken lines not supported by the research; have the writer fix them once."""
+def unsupported(script: ShortScript, brief: Brief) -> list[Issue]:
+    """Spoken lines that state something the research does not support."""
     numbered = "\n".join(f"{i}: {line}" for i, line in enumerate(script.lines()))
     prompt = (f"Research:\n{brief.as_prompt()}\n\nScript lines:\n{numbered}\n\n"
               "List every line that states a fact, number, date, name or quote that the research does NOT "
               "support, or that exaggerates it. Opinions, questions, jokes and the follow invitation are fine. "
               "Quotes must match the research word for word. Return an empty list if everything is supported.")
-    issues = llm.complete_json("writer", [{"role": "user", "content": prompt}], FactCheck).issues
+    return llm.complete_json("writer", [{"role": "user", "content": prompt}], FactCheck).issues
+
+
+def fact_check(script: ShortScript, brief: Brief, messages: list[dict]) -> ShortScript:
+    """Have the writer fix unsupported lines once."""
+    issues = unsupported(script, brief)
     if not issues:
         return script
     log.info("fact check: %d issue(s): %s", len(issues), "; ".join(f"{i.line}: {i.problem}" for i in issues))

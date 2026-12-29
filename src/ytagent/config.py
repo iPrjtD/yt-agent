@@ -157,6 +157,8 @@ class PublishingCfg(BaseModel):
     slots: list[str] = Field(default_factory=lambda: ["13:00", "19:30"])
     timezone: str = "Asia/Kolkata"
     min_gap_hours: float = 4.0
+    auto_publish: bool = False       # Shorts go public without approval: the day's best checked draft, one a day
+    auto_min_score: int = 70         # quality score a Short needs for that
 
 
 class FormatCfg(BaseModel):

@@ -12,7 +12,7 @@ import shutil
 import subprocess
 import time
 from contextlib import contextmanager
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 
 import httpx
@@ -261,6 +261,7 @@ def _draft_counts(theme: str) -> tuple[int, int]:
     """Drafts made today (local time), and Shorts waiting for review; only the active theme's when one is on."""
     from ytagent.db import session_scope
     from ytagent.models import Video
+    from ytagent.review import AUTO_MAX_AGE
 
     midnight = datetime.now().astimezone().replace(hour=0, minute=0, second=0, microsecond=0)
     query = select(Video.created_at, Video.status).where(Video.status.not_in(["failed", "rendering"]),
@@ -269,7 +270,10 @@ def _draft_counts(theme: str) -> tuple[int, int]:
         query = query.where(Video.meta["theme"].astext == theme)
     with session_scope() as s:
         rows = s.execute(query).all()
-    return sum(r.created_at >= midnight for r in rows), sum(r.status == "pending_review" for r in rows)
+    waiting = [r for r in rows if r.status == "pending_review"]
+    if get_settings().publishing.auto_publish:  # leftovers too old to be published must not stop production
+        waiting = [r for r in waiting if datetime.now(UTC) - r.created_at < AUTO_MAX_AGE]
+    return sum(r.created_at >= midnight for r in rows), len(waiting)
 
 
 def job_produce() -> dict:

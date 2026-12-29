@@ -352,6 +352,10 @@ publishing:
   made_for_kids: false             # NEW: YouTube requires this declaration on every upload
   category_id: 24                  # NEW: 24 Entertainment (27 = Education)
   default_language: en             # NEW: title/description language; keep in step with channel.language
+  # Shorts only (the weekly video always waits for you): shortly before the slot the best new draft that passed every
+  # check is scheduled by itself, one a day. Move it to "Rejected" to stop it. false: only what you approve.
+  auto_publish: true
+  auto_min_score: 70
   publish_mode: slot               # slot: next free slot below | now: publish as soon as you approve
   # One Short a day (was 09:00, 13:00, 17:00, 21:00): days with 20+ Shorts got a median of 6 views, days with
   # 1-9 got 232.

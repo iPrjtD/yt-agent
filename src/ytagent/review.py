@@ -57,6 +57,35 @@ def next_weekly_slot(now: datetime, day: str, hhmm: str, tz: str, taken: list[da
     return when.astimezone(UTC)
 
 
+AUTO_MAX_AGE = timedelta(days=3)  # older drafts are no longer published automatically
+AUTO_LEAD = timedelta(minutes=45)  # the day's Short is chosen this long before its slot, so late drafts still count
+
+
+def auto_time(now: datetime, slot: str, published: list[datetime], tz: str) -> datetime | None:
+    """When to publish today's automatic Short: at the slot, or right away if the PC was off then. None if it is too
+    early to choose, or if a Short already has today's place."""
+    zone = ZoneInfo(tz)
+    local = now.astimezone(zone)
+    hh, mm = (int(x) for x in slot.split(":"))
+    when = local.replace(hour=hh, minute=mm, second=0, microsecond=0)
+    if local < when - AUTO_LEAD or any(t.astimezone(zone).date() == local.date() for t in published):
+        return None
+    return max(when, local).astimezone(UTC) if when - local >= timedelta(minutes=20) else now
+
+
+def auto_pick(rows: list, statuses: dict[str, dict], rejected: set[str], theme: str, min_score: int,
+              now: datetime):
+    """The best recent draft of the series that passed every check, or None. Older Shorts without the final fact check
+    never qualify."""
+    good = [r for r in rows if r.format == "short" and r.status == "pending_review" and r.youtube_id not in rejected
+            and theme and (r.meta or {}).get("theme") == theme and r.meta.get("facts_checked")
+            and not r.meta.get("problems") and r.meta.get("quality", {}).get("score", 0) >= min_score
+            and now - r.created_at < AUTO_MAX_AGE
+            and statuses.get(r.youtube_id, {}).get("privacyStatus") == "private"
+            and not statuses[r.youtube_id].get("publishAt")]
+    return max(good, key=lambda r: r.meta["quality"]["score"], default=None)
+
+
 def _playlists(yt) -> dict[str, str]:
     resp = yt.playlists().list(part="snippet", mine=True, maxResults=50).execute()
     return {p["snippet"]["title"]: p["id"] for p in resp["items"]}
@@ -178,17 +207,42 @@ def sync() -> dict:
 
         for item in rejected:
             vid = item["contentDetails"]["videoId"]
-            row = by_yt.get(vid)
+            row, st = by_yt.get(vid), statuses.get(vid)
+            if st and st["privacyStatus"] == "private" and st.get("publishAt"):  # already scheduled: call it off
+                body = {k: st[k] for k in _WRITABLE_STATUS if k in st and k != "publishAt"}
+                yt.videos().update(part="status", body={"id": vid, "status": body}).execute()
+                st.pop("publishAt")
             if row and row.status not in ("rejected", "published"):
                 row.status = "rejected"
                 report["rejected"].append(row.title)
             _remove_from(yt, pending, vid)
+
+        if cfg.auto_publish:
+            done = [v.publish_at for v in by_yt.values()
+                    if v.format == "short" and v.publish_at and v.status in ("scheduled", "published")]
+            when = auto_time(now, sorted(cfg.slots)[0], done, cfg.timezone)
+            row = when and auto_pick(list(by_yt.values()), statuses, {i["contentDetails"]["videoId"] for i in rejected},
+                                     get_settings().theme_name, cfg.auto_min_score, now)
+            if row:
+                vid = row.youtube_id
+                body = {k: statuses[vid][k] for k in _WRITABLE_STATUS if k in statuses[vid]}
+                body.update({"privacyStatus": "public"} if when == now else
+                            {"privacyStatus": "private", "publishAt": when.isoformat().replace("+00:00", "Z")})
+                yt.videos().update(part="status", body={"id": vid, "status": body}).execute()
+                # "scheduled" also when it is public at once: the next run notices it live and posts the comment.
+                row.status, row.publish_at = "scheduled", when
+                row.meta = {**row.meta, "auto_published": True}
+                s.commit()
+                _add_to(yt, lists.get(PLAYLIST.get((row.script or {}).get("pillar"), "")), vid)
+                _remove_from(yt, pending, vid)
+                report["scheduled"].append(f"{row.title} @ {when.astimezone(ZoneInfo(cfg.timezone)):%a %d %b %H:%M}")
 
         # Shorts that went live (scheduled time passed, or you published one yourself).
         for vid, row in by_yt.items():
             st = statuses.get(vid)
             if st and st["privacyStatus"] == "public" and row.status in ("pending_review", "scheduled"):
                 row.status = "published"
+                row.publish_at = row.publish_at or now
                 report["went_live"].append(row.title)
                 question = (row.script or {}).get("comment_question", "")
                 if question:

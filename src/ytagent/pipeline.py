@@ -19,7 +19,7 @@ from ytagent.media.archive import find_archive_clip
 from ytagent.media.reactions import Reaction, loudness_envelope, render_frames, render_host_frames
 from ytagent.media.render import Segment, pick_music, qa, render_short
 from ytagent.media.sfx import sfx_file
-from ytagent.media.visuals import VIDEO_BONUS, Visual, find_subject_visual, find_visual, text_card
+from ytagent.media.visuals import VIDEO_BONUS, Visual, find_subject_visual, find_visual, fits_story, text_card
 from ytagent.media.voice import narrate_lines
 from ytagent.models import Topic, Video
 from ytagent.providers.images import available as ai_available
@@ -27,7 +27,7 @@ from ytagent.providers.images import generate as generate_scene
 from ytagent.providers.tts import Line
 from ytagent.publish import full_description, upload_private, write_package
 from ytagent.research import Brief, Source, build_format_brief
-from ytagent.script import MemePlan, ShortScript, plan_meme, write_short
+from ytagent.script import MemePlan, ShortScript, plan_meme, unsupported, write_short
 
 log = logging.getLogger(__name__)
 
@@ -180,9 +180,11 @@ class NoFootage(RuntimeError):
 
 def _shot_visual(shot, subject: str, portrait: bool, seconds: float, used: set[str], credits: list[str],
                  work: Path, main_subject: str = "", real_only: bool = False,
-                 video_bonus: float = VIDEO_BONUS, video_only: bool = False) -> tuple[Visual | None, bool, str]:
+                 video_bonus: float = VIDEO_BONUS, video_only: bool = False,
+                 story: str = "") -> tuple[Visual | None, bool, str]:
     """Best visual for one shot: the named subject's real footage, real stock that shows the words,
     else an AI-drawn scene (not with `real_only` or `video_only`). Never an unrelated clip.
+    `story`: the text of a story set in India; stock tagged with another place, or with people from elsewhere, is out.
 
     Returns (visual, fit, kind) with kind "real" or "ai" (for the quality score).
     """
@@ -207,7 +209,8 @@ def _shot_visual(shot, subject: str, portrait: bool, seconds: float, used: set[s
     # With AI scenes available (or for the opening), real stock must be a strong match; weaker ones get drawn.
     strict = ai_on or real_only
     visual = find_visual(shot.query, seconds, used, credits, min_match=STRONG_MATCH if strict and not video_only
-                         else None, video_bonus=video_bonus, video_only=video_only)
+                         else None, video_bonus=video_bonus, video_only=video_only,
+                         accept=(lambda note: fits_story(note, shot.query, story, True)) if story else None)
     if visual:
         return visual, False, "real"
     if not ai_on:
@@ -217,7 +220,7 @@ def _shot_visual(shot, subject: str, portrait: bool, seconds: float, used: set[s
 
 
 def _opening_visual(plan: MemePlan, script: ShortScript, subject: str, main: str, used: set[str],
-                    credits: list[str], work: Path) -> tuple[Visual, bool]:
+                    credits: list[str], work: Path, story: str = "") -> tuple[Visual, bool]:
     """Moving real footage for the first shot: of the shot itself, else of the hook's visual idea, else of the
     Short's main subject. Raises NoFootage when there is none (the topic is skipped)."""
     shot = plan.hook.shots[0]
@@ -226,7 +229,8 @@ def _opening_visual(plan: MemePlan, script: ShortScript, subject: str, main: str
     for k, attempt in enumerate(tries):
         visual, fit, _ = _shot_visual(attempt, subject if k == 0 else "", portrait=False, seconds=3.0,
                                       used=used, credits=credits, work=work, main_subject=main,
-                                      real_only=True, video_bonus=OPENING_VIDEO_BONUS, video_only=True)
+                                      real_only=True, video_bonus=OPENING_VIDEO_BONUS, video_only=True,
+                                      story=story)
         if visual is not None:
             return visual, fit
     raise NoFootage(f"no real moving footage for the opening shot {shot.query!r}")
@@ -294,6 +298,20 @@ def _person(topic: Topic) -> str:
     return topic.title.rsplit(" on ", 1)[0] if " on " in topic.title else ""
 
 
+def _facts_hold(script: ShortScript, brief: Brief) -> bool:
+    """Final check of the finished text (earlier fixes included), needed to publish without a person reading it."""
+    if not brief.sources:
+        return False
+    try:
+        issues = unsupported(script, brief)
+    except Exception as exc:  # e.g. no quota left: the Short then waits for approval
+        log.warning("final fact check not possible: %s", exc)
+        return False
+    if issues:
+        log.info("final fact check, left for your approval: %s", "; ".join(f"{i.line}: {i.problem}" for i in issues))
+    return not issues
+
+
 def make_short(topic_id: int | None = None, upload: bool | None = None, fmt: str | None = None,
                fresh: bool = False) -> dict:
     """`fresh` ignores scripts saved by earlier attempts on the same topic."""
@@ -334,8 +352,9 @@ def make_short(topic_id: int | None = None, upload: bool | None = None, fmt: str
         subjects = [person or script.beats[0].subject] + [b.subject for b in script.beats]
         main = main_subject(plan)
         used, credits = set(), []
+        story = " ".join([topic.title, *script.lines()]) if settings.theme_name.startswith("india") else ""
         # The opening must be real MOVING footage of what the hook promises: check before narrating.
-        opening, opening_fit = _opening_visual(plan, script, subjects[0], main, used, credits, work)
+        opening, opening_fit = _opening_visual(plan, script, subjects[0], main, used, credits, work, story)
         # Spoken lines in order: hook, each beat (+ an optional Buzzbee quip), outro. Units = hook, beats, outro.
         tts_lines: list[Line] = []
         unit_of_line: list[int] = []
@@ -375,12 +394,13 @@ def make_short(topic_id: int | None = None, upload: bool | None = None, fmt: str
                     visual, fit, kind = opening, opening_fit, "real"
                 else:
                     visual, fit, kind = _shot_visual(shots[k], subjects[i], portrait=False, seconds=seconds,
-                                                     used=used, credits=credits, work=work, main_subject=main)
+                                                     used=used, credits=credits, work=work, main_subject=main,
+                                                     story=story)
                     if (visual is None or visual.still) and _motion(parts) < MIN_MOTION:
                         # Too many photos so far: real video of the topic in general beats another still.
                         moving, mfit, mkind = _shot_visual(shots[k], subjects[i], portrait=False, seconds=seconds,
                                                            used=used, credits=credits, work=work,
-                                                           main_subject=main, video_only=True)
+                                                           main_subject=main, video_only=True, story=story)
                         if moving is not None:
                             visual, fit, kind = moving, mfit, mkind
                 if visual is None and segments and k > 0:  # nothing fits: hold the previous shot longer
@@ -407,6 +427,7 @@ def make_short(topic_id: int | None = None, upload: bool | None = None, fmt: str
         problems = qa(final, narration.duration)
         score = quality(parts, narration.duration, float(topic.llm.get("niche_fit") or 5))
         log.info("quality %s", score)
+        checked = settings.publishing.auto_publish and _facts_hold(script, brief)
         description = full_description(script, brief.sources, credits)
         write_package(work, script, description)
 
@@ -433,7 +454,7 @@ def make_short(topic_id: int | None = None, upload: bool | None = None, fmt: str
         row.script, row.youtube_id = script.model_dump(), youtube_id
         row.meta = {"dir": str(work), "duration": narration.duration, "problems": problems,
                     "sources": [x.url for x in brief.sources], "quality": score, "recommended": recommended,
-                    "theme": settings.theme_name}
+                    "theme": settings.theme_name, "facts_checked": checked}
         s.get(Topic, topic.id).status = "used"
     return {"video_id": video_id, "title": script.title, "dir": str(work), "status": status,
             "duration_s": round(narration.duration, 1), "problems": problems, "youtube_id": youtube_id,
